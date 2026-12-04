@@ -95,7 +95,6 @@ classes.</p>
                   &ndash;&gt;
                   <Distribution>${project.version}</Distribution>
                   <Build-Date>${maven.build.timestamp}</Build-Date>
-                  <Description>${project.description}</Description>
                 </manifestEntries>
               </manifestSection>
             </manifestSections>-->
