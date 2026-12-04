@@ -9,12 +9,23 @@ See http://www.MMBase.org/license
 */
 package org.mmbase.cache;
 
+import java.lang.management.ManagementFactory;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
 import java.util.*;
 import java.util.regex.*;
 
 import org.mmbase.core.event.EventManager;
 import org.mmbase.core.event.SystemEvent;
 import org.mmbase.core.event.SystemEventListener;
+import java.util.concurrent.*;
+import java.util.function.*;
+import java.util.regex.Pattern;
+import javax.management.JMException;
+import javax.management.MBeanServer;
+import javax.management.MalformedObjectNameException;
+import javax.management.ObjectName;
+import org.mmbase.cache.implementation.LRUCache;
 import org.mmbase.util.*;
 import org.mmbase.util.logging.Logger;
 import org.mmbase.util.logging.Logging;
@@ -42,6 +53,8 @@ public class CacheManager implements CacheManagerMBean, SystemEventListener {
 
     private static final Logger log = Logging.getLoggerInstance(CacheManager.class);
 
+    public static String CACHE_NAME = "cacheName";
+
     /**
      * All registered caches
      */
@@ -50,6 +63,9 @@ public class CacheManager implements CacheManagerMBean, SystemEventListener {
 
     private static CacheManager instance = null;
     private String machineName;
+
+    @SuppressWarnings("rawtypes")
+    private static BiFunction<Integer, String, CacheImplementationInterface> createCache = (size, name) -> new LRUCache((size));
 
     private CacheManager() {
         // singleton
@@ -115,8 +131,9 @@ public class CacheManager implements CacheManagerMBean, SystemEventListener {
      *
      * @see #getCaches
      */
-    public static Cache getCache(String name) {
-        return getInstance().caches.get(name);
+    @SuppressWarnings("unchecked")
+    public static <K, V> Cache<K, V> getCache(String name) {
+        return (Cache<K, V>) getInstance().caches.get(name);
     }
 
     /**
@@ -124,15 +141,15 @@ public class CacheManager implements CacheManagerMBean, SystemEventListener {
      * accessible by tools which want that (like EL).
      * @since MMBase-1.9
      */
-    public static Bean getBean(String name) {
-        return new Bean(getCache(name));
+    public static Bean<?, ?> getBean(String name) {
+        return new Bean<>(getCache(name));
     }
-    public static Set<Bean> getCaches(String className) {
-        SortedSet<Bean> result = new TreeSet<Bean>();
-        for (Cache c : getInstance().caches.values()) {
+    public static Set<Bean<?, ?>> getCaches(String className) {
+        SortedSet<Bean<?, ?>> result = new TreeSet<>();
+        for (Cache<?, ?> c : getInstance().caches.values()) {
             try {
-                if (className == null || "".equals(className) || Class.forName(className).isInstance(c)) {
-                    result.add(new Bean(c));
+                if (className == null || className.isEmpty() || Class.forName(className).isInstance(c)) {
+                    result.add(new Bean<>(c));
                 }
             } catch (Exception e) {
                 throw new RuntimeException(e);
@@ -208,7 +225,7 @@ public class CacheManager implements CacheManagerMBean, SystemEventListener {
             }
             return new ObjectName(buf.toString());
         } catch (MalformedObjectNameException mfone) {
-            log.warn("" + buf + " " + mfone);
+            log.warn(buf + " " + mfone);
             return null;
         }
     }
@@ -236,9 +253,23 @@ public class CacheManager implements CacheManagerMBean, SystemEventListener {
 
         if (only == null) {
             log.service("Configuring caches with " + xmlReader.getSystemId());
+
+            final Element defaultImpl = xmlReader.getElementByPath("caches.defaultImplementation");
+            if (defaultImpl != null) {
+                final String clazz = DocumentReader.getElementValue(DocumentReader.getElementByPath(defaultImpl, "defaultImplementation.class"));
+                final Map<String, String> configValues = new HashMap<>();
+                for (Element attrNode : DocumentReader.getChildElements(defaultImpl, "param")) {
+                    String paramName = xmlReader.getElementAttributeValue(attrNode, "name");
+                    String paramValue = DocumentReader.getElementValue(attrNode);
+                    configValues.put(paramName, paramValue);
+                }
+                log.info("Default cache implementation: " + clazz + " with config " + configValues);
+                createCache = (size, name) -> createImplementation(size, clazz, name,  configValues);
+            }
         } else {
             if (log.isDebugEnabled()) log.debug("Configuring cache " + only + " with file " + xmlReader.getSystemId());
         }
+
 
         for (Element cacheElement: xmlReader.getChildElements("caches", "cache")) {
             String cacheName =  cacheElement.getAttribute("name");
@@ -286,7 +317,6 @@ public class CacheManager implements CacheManagerMBean, SystemEventListener {
             log.debug("Static init of Caches");
             configWatcher.add("caches.xml");
             configWatcher.onChange("caches.xml");
-            configWatcher.setDelay(10 * 1000); // check every 10 secs if config changed
             configWatcher.start();
         } catch (Throwable t) {
             log.error(t);
@@ -317,7 +347,7 @@ public class CacheManager implements CacheManagerMBean, SystemEventListener {
                 try {
                     mbs.unregisterMBean(name);
                 } catch (JMException jmo) {
-                    log.warn("" + name + " " + jmo.getClass() + " " + jmo.getMessage() + " " + mbs.queryNames(null, null));
+                    log.warn(name + " " + jmo.getClass() + " " + jmo.getMessage() + " " + mbs.queryNames(null, null));
                 }
             }
         }
@@ -351,7 +381,9 @@ public class CacheManager implements CacheManagerMBean, SystemEventListener {
     public static void shutdown() {
 
         getInstance().unRegister();
-
+        for (Cache<?, ?> cache : getInstance().caches.values()) {
+            cache.shutdown();
+        }
         getInstance().caches.clear();
         instance = null;
     }
@@ -463,10 +495,38 @@ public class CacheManager implements CacheManagerMBean, SystemEventListener {
         return 0;
     }
 
+    @SuppressWarnings("unchecked")
+    protected <K, V> CacheImplementationInterface<K, V> createDefaultImplementation(String name, int size) {
+        return( CacheImplementationInterface<K, V>) createCache.apply(size, name);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <K, V> CacheImplementationInterface<K, V>  createImplementation(int size, String clazz, String name, Map<String,String> configValues) {
+        try {
+            Map<String, String> copy = new HashMap<>(configValues);
+            copy.put(CACHE_NAME, name);
+            Class<?> clas = Class.forName(clazz);
+            CacheImplementationInterface<K, V> implementation;
+            try {
+                Constructor<?> cons = clas.getDeclaredConstructor(int.class);
+                implementation = (CacheImplementationInterface<K, V>) cons.newInstance(size);
+            } catch (NoSuchMethodException nsme) {
+                log.debug("No constructor with int argument for " + clazz + ", trying default constructor");
+                implementation = (CacheImplementationInterface<K,V>) clas.newInstance();
+            }
+            implementation.config(copy);
+            return implementation;
+
+
+        } catch (ClassNotFoundException | InstantiationException | IllegalAccessException | InvocationTargetException cnfe) {
+            log.error("For cache " +  cnfe.getClass().getName() + ": " + cnfe.getMessage());
+            throw new RuntimeException(clazz + " " + cnfe);
+        }
+    }
+
 
     public static class Bean<K, V> implements Comparable<Bean<?, ?>> {
-        /* private final Cache<K, V> cache; // this line prevents building in Java 1.5.0_07 probably because of http://bugs.sun.com/bugdatabase/view_bug.do?bug_id=4916620 */
-        private final Cache cache;
+        private final Cache<K, V> cache;
         public Bean(Cache<K, V> c) {
             cache = c;
         }
@@ -474,15 +534,9 @@ public class CacheManager implements CacheManagerMBean, SystemEventListener {
         public String getDescription() { return cache.getDescription(); }
         public int getMaxEntrySize() { return cache.getMaxEntrySize(); }
         public Set<Map.Entry<K, V>> getEntrySet() {
-            synchronized (cache.getLock()) {
-                return new HashSet<Map.Entry<K, V>>(cache.entrySet());
-            }
+            return cache.entrySet();
         }
-        public Set<K> getKeySet() {
-            synchronized (cache.getLock()) {
-                return new HashSet<K>(cache.keySet());
-            }
-        }
+        public Set<K> getKeySet() {return cache.keySet(); }
         public long getHits() { return cache.getHits(); }
         public long  getMisses() { return cache.getMisses(); }
         public long getPuts() { return cache.getPuts(); }

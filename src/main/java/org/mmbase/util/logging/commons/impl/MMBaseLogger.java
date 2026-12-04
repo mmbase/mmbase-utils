@@ -9,8 +9,10 @@ See http://www.MMBase.org/license
 */
 package org.mmbase.util.logging.commons.impl;
 
-import org.apache.commons.logging.Log;
+import org.mmbase.util.logging.Level;
 import org.mmbase.util.logging.Logger;
+
+import org.apache.commons.logging.Log;
 
 /**
  * Adaptor class to convert jakarta-commons Log calls to MMBase Logger calls.<br/>
@@ -43,7 +45,7 @@ public class MMBaseLogger implements Log {
      */
     @Override
     public boolean isErrorEnabled() {
-        return logger.isServiceEnabled();
+        return logger.isEnabledFor(Level.ERROR);
     }
 
     /**
@@ -51,14 +53,14 @@ public class MMBaseLogger implements Log {
      */
     @Override
     public boolean isFatalEnabled() {
-        return logger.isServiceEnabled();
+        return logger.isEnabledFor(Level.FATAL);
     }
     /**
      * @return is service is enabled in the MMBase logger
      */
     @Override
     public boolean isInfoEnabled() {
-        return logger.isServiceEnabled();
+        return logger.isEnabledFor(Level.INFO);
     }
 
     /**
@@ -66,7 +68,7 @@ public class MMBaseLogger implements Log {
      */
     @Override
     public boolean isTraceEnabled() {
-        return logger.isDebugEnabled();
+        return logger.isTraceEnabled();
     }
 
     /**
@@ -74,7 +76,7 @@ public class MMBaseLogger implements Log {
      */
     @Override
     public boolean isWarnEnabled() {
-        return logger.isServiceEnabled();
+        return logger.isEnabledFor(Level.WARN);
     }
 
     /**

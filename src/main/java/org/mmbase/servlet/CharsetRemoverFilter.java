@@ -52,7 +52,6 @@ public class CharsetRemoverFilter implements Filter {
         log.info("Init of CharsetRemover Filter, using " + file);
         load(file);
         watcher.add(file);
-        watcher.setDelay(10 * 1000); // check every 10 secs if config changed
         watcher.start();
 
     }
