@@ -1,33 +1,65 @@
 name: build
 
-
 on:
   push:
-    branches: [ master ]
+    branches: [ main ]
   pull_request:
-    branches: [ master ]
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      publishTo:
+        description: 'Where to publish the snapshots (maven central has monthly limits)'
+        required: true
+        default: 'central'
+        type: choice
+        options:
+          - central
+          - github
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  checks: write
+  pull-requests: write
+  packages: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
     env:
-       MAVEN_OPTS: -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=warn
+      # .github/settings.xml has the servers 'central' and 'github' (for deploying, and for reading snapshots from GitHub Packages)
+      MAVEN_ARGS: '--no-transfer-progress -B -s .github/settings.xml'
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # on push there are no inputs, so central
+      PUBLISH_TO: ${{ inputs.publishTo || 'central' }}
     steps:
-    - uses: actions/checkout@v2
-    - name: Set up JDK 8
-      uses: actions/setup-java@v1
+    - uses: actions/checkout@v7
+    - name: Set up JDK
+      uses: actions/setup-java@v6
       with:
-        java-version: 8
+        distribution: temurin
+        java-version: 21
+        cache: maven
     - name: Build with Maven
-      run: mvn -B -fae
-    - name: codecov
-      run: bash <(curl -s https://codecov.io/bash)
-    - name: Publish Test Report
-      uses: scacap/action-surefire-report@v1
-      if: ${{ github.event_name == 'push' }}
+      run: mvn -U install
+    - name: Test Report
+      uses: EnricoMi/publish-unit-test-result-action@v2
+      if: (success() || failure()) && hashFiles('**/target/surefire-reports/TEST-*.xml') != ''
       with:
-        github_token: ${{ secrets.GITHUB_TOKEN }}
-    - name: Deploy with Maven
-      run: OSSRH_PASSWORD=${{ secrets.OSSRH_PASSWORD }} mvn -B -Ddeploy  -DskipTests=true -s $GITHUB_WORKSPACE/.github/settings.xml -Dgpg.skip=true deploy
-      if: ${{ github.event_name == 'push' }}
-
+        files: '**/target/surefire-reports/TEST-*.xml'
+    - name: Deploy snapshot
+      # releases are made by hand: Central allows only a few publications a month
+      if: github.event_name != 'pull_request'
+      run: |
+        VERSION=$(mvn -N -q help:evaluate -Dexpression=project.version -DforceStdout)
+        if [[ "$VERSION" == *-SNAPSHOT ]] ; then
+          mvn deploy -DskipTests -Dpublish.to=${PUBLISH_TO}
+        else
+          echo "$VERSION is not a snapshot, not deploying"
+        fi
+      env:
+        CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+        CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
