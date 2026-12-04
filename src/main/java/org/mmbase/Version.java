@@ -93,12 +93,8 @@ public class Version {
      * @since MMBase-1.6
      */
     public static String getBuildDate() {
-        Manifest man = getManifest();
-        if (man != null) {
-            return man.getAttributes("org/mmbase").getValue("Build-Date");
-        } else {
-            return "";
-        }
+        String value = getManifestValue("Build-Date");
+        return value == null ? "" : value;
     }
 
     /**
@@ -107,12 +103,8 @@ public class Version {
      * @since MMBase-1.9.1
      */
     public static String getSCMRevision() {
-        Manifest man = getManifest();
-        if (man != null) {
-            return man.getAttributes("org/mmbase").getValue("SCM-Revision");
-        } else {
-            return "?";
-        }
+        String value = getManifestValue("SCM-Revision");
+        return value == null ? "?" : value;
     }
 
     /**
@@ -157,6 +149,19 @@ public class Version {
         }
     }
 
+
+    /**
+     * The value of an attribute of the 'org/mmbase' section of the manifest, or <code>null</code> if there is no such
+     * manifest, section or attribute (e.g. in a jar built without that section).
+     */
+    private static String getManifestValue(String name) {
+        Manifest man = getManifest();
+        if (man == null) {
+            return null;
+        }
+        java.util.jar.Attributes attributes = man.getAttributes("org/mmbase");
+        return attributes == null ? null : attributes.getValue(name);
+    }
 
     private static final String VERSION_CLASS = "org/mmbase/Version.class";
     private static Manifest manifest;
