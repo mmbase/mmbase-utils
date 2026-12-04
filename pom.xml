@@ -163,6 +163,18 @@ classes.</p>
   </dependencies>
   <repositories>
     <repository>
+      <!-- snapshots of mmbase-parent, mmbase-bom etc. (-Dpublish.to=github). Needs a server 'github' with a token that can read packages -->
+      <id>github</id>
+      <name>GitHub Packages of github.com/mmbase</name>
+      <url>https://maven.pkg.github.com/mmbase/*</url>
+      <releases>
+        <enabled>true</enabled>
+      </releases>
+      <snapshots>
+        <enabled>true</enabled>
+      </snapshots>
+    </repository>
+    <repository>
       <id>central-portal-snapshots</id>
       <name>Central Portal Snapshots</name>
       <url>https://central.sonatype.com/repository/maven-snapshots/</url>

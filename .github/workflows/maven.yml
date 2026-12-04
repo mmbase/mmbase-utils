@@ -30,7 +30,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      MAVEN_ARGS: '--no-transfer-progress -B'
+      # .github/settings.xml has the servers 'central' and 'github' (for deploying, and for reading snapshots from GitHub Packages)
+      MAVEN_ARGS: '--no-transfer-progress -B -s .github/settings.xml'
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       # on push there are no inputs, so central
       PUBLISH_TO: ${{ inputs.publishTo || 'central' }}
     steps:
@@ -41,10 +43,6 @@ jobs:
         distribution: temurin
         java-version: 21
         cache: maven
-        # writes a settings.xml with server 'central' or 'github' (see the profiles publish-central and publish-github of mmbase-parent)
-        server-id: ${{ inputs.publishTo || 'central' }}
-        server-username: MAVEN_USERNAME
-        server-password: MAVEN_PASSWORD
     - name: Build with Maven
       run: mvn -U install
     - name: Test Report
@@ -63,5 +61,5 @@ jobs:
           echo "$VERSION is not a snapshot, not deploying"
         fi
       env:
-        MAVEN_USERNAME: ${{ inputs.publishTo == 'github' && github.actor || secrets.CENTRAL_USERNAME }}
-        MAVEN_PASSWORD: ${{ inputs.publishTo == 'github' && secrets.GITHUB_TOKEN || secrets.CENTRAL_PASSWORD }}
+        CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+        CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
