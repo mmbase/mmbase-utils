@@ -133,6 +133,11 @@ classes.</p>
       <artifactId>commons-fileupload</artifactId>
     </dependency>
     <dependency>
+      <groupId>org.mmbase</groupId>
+      <artifactId>mmbase-xmlresolver</artifactId>
+      <version>1.0</version>
+    </dependency>
+    <dependency>
       <groupId>javax.servlet</groupId>
       <artifactId>servlet-api</artifactId>
       <scope>provided</scope>

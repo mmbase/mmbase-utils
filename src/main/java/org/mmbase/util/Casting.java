@@ -10,19 +10,22 @@ See http://www.MMBase.org/license
 
 package org.mmbase.util;
 
-import java.util.*;
-import java.util.regex.Pattern;
 import java.text.*;
+import java.time.Duration;
+import java.time.format.DateTimeParseException;
+import java.util.*;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import java.io.*;
-import javax.xml.parsers.*;
 import java.math.BigDecimal;
+import javax.xml.parsers.*;
 import org.mmbase.util.transformers.CharTransformer;
-import org.mmbase.util.logging.*;
 import org.mmbase.util.xml.XMLWriter;
-
-import org.w3c.dom.*;
+import org.mmbase.util.logging.Logger;
+import org.mmbase.util.logging.Logging;
 
 import org.apache.commons.fileupload.FileItem;
+import org.w3c.dom.Document;
 
 
 /**
@@ -245,6 +248,12 @@ public class Casting {
                 } else {
                     return (C) LocaleCollator.getInstance(toString(value));
                 }
+            } else if (type.equals(Duration.class)) {
+                if (value instanceof Duration) {
+                    return (C) value;
+                } else {
+                    return (C) toDuration(value);
+                }
             } else {
                 log.error("Don't know how to convert to " + type, new Exception());
                 if (value == null || "".equals(value)) {
@@ -285,7 +294,8 @@ public class Casting {
             Document.class.isAssignableFrom(type) ||
             Collection.class.isAssignableFrom(type) ||
             Date.class.isAssignableFrom(type) ||
-            Map.class.isAssignableFrom(type);
+            Map.class.isAssignableFrom(type) ||
+                Duration.class.isAssignableFrom(type);
     }
 
 
@@ -416,11 +426,11 @@ public class Casting {
         } else if (o instanceof CharSequence) {
             return new StringWrapper((CharSequence) o, escaper);
         } else if (o instanceof InputStream) {
-	    try {
-		return new StringSerializableInputStream(toSerializableInputStream(o), escaper);
-	    } catch (IOException ioe) {
-		return ioe.getMessage();
-	    }
+            try {
+                return new StringSerializableInputStream(toSerializableInputStream(o), escaper);
+            } catch (IOException ioe) {
+                return ioe.getMessage();
+            }
         } else {
             return o;
         }
@@ -1066,22 +1076,63 @@ public class Casting {
         }
         return date;
     }
-
-    static DocumentBuilder DOCUMENTBUILDER;
-    static {
-        try {
-            DocumentBuilderFactory dfactory = DocumentBuilderFactory.newInstance();
-            dfactory.setValidating(false);
-            dfactory.setNamespaceAware(true);
-            DOCUMENTBUILDER = dfactory.newDocumentBuilder();
-            DOCUMENTBUILDER.setEntityResolver(new org.mmbase.util.xml.EntityResolver(false));
-        } catch (ParserConfigurationException pce) {
-            log.error("[sax parser]: " + pce.toString(), pce);
-        } catch (Exception e) {
-            log.error(e);
+    static public Duration toDuration(Object i, Supplier<Duration> def) {
+        if (i instanceof Duration) {
+            return (Duration) i;
+        } else if (i instanceof Number) {
+            return Duration.ofMillis((long) (((Number) i).doubleValue() * 1000L));
+        } else if (i instanceof CharSequence) {
+            String s = i.toString();
+            try {
+                return Duration.ofMillis((long) (Double.parseDouble(s) * 1000L));
+            } catch (NumberFormatException nfe) {
+                if (s.startsWith("T")) {
+                    s = "P" + s;
+                }
+                if (! s.startsWith("PT")) {
+                    s = "PT" + s;
+                }
+                try {
+                    return Duration.parse(s);
+                } catch (DateTimeParseException e) {
+                    return def.get();
+                }
+            }
         }
-        assert DOCUMENTBUILDER != null;
+        return def.get();
     }
+    static public Duration toDuration(Object i) {
+        return toDuration(i, () -> {
+            throw new IllegalArgumentException();
+        });
+    }
+
+
+    /**
+     * Configured once (DocumentBuilderFactory.newInstance() searches all jars). Deliberately without XInclude:
+     * the parsed values may come from users.
+     */
+    private static final DocumentBuilderFactory DOCUMENTBUILDERFACTORY;
+    static {
+        DOCUMENTBUILDERFACTORY = DocumentBuilderFactory.newInstance();
+        DOCUMENTBUILDERFACTORY.setValidating(false);
+        DOCUMENTBUILDERFACTORY.setNamespaceAware(true);
+    }
+
+    /**
+     * A new DocumentBuilder for every parse, so that parsing need not be synchronized: a DocumentBuilder may not be
+     * used by more than one thread at the same time.
+     */
+    private static DocumentBuilder newDocumentBuilder() throws ParserConfigurationException {
+        DocumentBuilder documentBuilder;
+        // A DocumentBuilderFactory is not guaranteed to be thread safe, but creating a builder is quick
+        synchronized(DOCUMENTBUILDERFACTORY) {
+            documentBuilder = DOCUMENTBUILDERFACTORY.newDocumentBuilder();
+        }
+        documentBuilder.setEntityResolver(new org.mmbase.util.xml.EntityResolver(false));
+        return documentBuilder;
+    }
+
     /**
      * Convert a String value to a Document
      * @param value The current value (can be null)
@@ -1098,14 +1149,12 @@ public class Casting {
         try {
             Document doc;
             final org.mmbase.util.xml.ErrorHandler errorHandler = new org.mmbase.util.xml.ErrorHandler(false, org.mmbase.util.xml.ErrorHandler.NEVER);
-            assert DOCUMENTBUILDER != null;
-            synchronized(DOCUMENTBUILDER) {
-                // dont log errors, and try to process as much as possible...
-                DOCUMENTBUILDER.setErrorHandler(errorHandler);
-                // ByteArrayInputStream?
-                // Yes, in contradiction to what one would think, XML are bytes, rather then characters.
-                doc = DOCUMENTBUILDER.parse(new ByteArrayInputStream(value.getBytes("UTF-8")));
-            }
+            final DocumentBuilder documentBuilder = newDocumentBuilder();
+            // dont log errors, and try to process as much as possible...
+            documentBuilder.setErrorHandler(errorHandler);
+            // ByteArrayInputStream?
+            // Yes, in contradiction to what one would think, XML are bytes, rather then characters.
+            doc = documentBuilder.parse(new ByteArrayInputStream(value.getBytes("UTF-8")));
             if (log.isTraceEnabled()) {
                 log.trace("parsed: " + XMLWriter.write(doc, false, true));
             }
@@ -1120,6 +1169,8 @@ public class Casting {
             return convertStringToXML("<p>" + Encode.encode("ESCAPE_XML", value) + "</p>"); // Should _always_ be sax-compliant.
         } catch (IOException ioe) {
             throw new IllegalArgumentException("[io] not well formed xml: " + ioe.getMessage(), ioe);
+        } catch (ParserConfigurationException pce) {
+            throw new IllegalStateException(pce.getMessage(), pce);
         }
     }
 
