@@ -6,6 +6,15 @@ on:
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+    inputs:
+      publishTo:
+        description: 'Where to publish the snapshots (maven central has monthly limits)'
+        required: true
+        default: 'central'
+        type: choice
+        options:
+          - central
+          - github
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -15,12 +24,15 @@ permissions:
   contents: read
   checks: write
   pull-requests: write
+  packages: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
     env:
       MAVEN_ARGS: '--no-transfer-progress -B'
+      # on push there are no inputs, so central
+      PUBLISH_TO: ${{ inputs.publishTo || 'central' }}
     steps:
     - uses: actions/checkout@v7
     - name: Set up JDK
@@ -29,10 +41,10 @@ jobs:
         distribution: temurin
         java-version: 21
         cache: maven
-        # writes a settings.xml with server 'central', which central-publishing-maven-plugin uses
-        server-id: central
-        server-username: CENTRAL_USERNAME
-        server-password: CENTRAL_PASSWORD
+        # writes a settings.xml with server 'central' or 'github' (see the profiles publish-central and publish-github of mmbase-parent)
+        server-id: ${{ inputs.publishTo || 'central' }}
+        server-username: MAVEN_USERNAME
+        server-password: MAVEN_PASSWORD
     - name: Build with Maven
       run: mvn -U install
     - name: Test Report
@@ -40,16 +52,16 @@ jobs:
       if: (success() || failure()) && hashFiles('**/target/surefire-reports/TEST-*.xml') != ''
       with:
         files: '**/target/surefire-reports/TEST-*.xml'
-    - name: Deploy snapshot to the Central Portal
+    - name: Deploy snapshot
       # releases are made by hand: Central allows only a few publications a month
       if: github.event_name != 'pull_request'
       run: |
         VERSION=$(mvn -N -q help:evaluate -Dexpression=project.version -DforceStdout)
         if [[ "$VERSION" == *-SNAPSHOT ]] ; then
-          mvn deploy -DskipTests
+          mvn deploy -DskipTests -Dpublish.to=${PUBLISH_TO}
         else
           echo "$VERSION is not a snapshot, not deploying"
         fi
       env:
-        CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
-        CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+        MAVEN_USERNAME: ${{ inputs.publishTo == 'github' && github.actor || secrets.CENTRAL_USERNAME }}
+        MAVEN_PASSWORD: ${{ inputs.publishTo == 'github' && secrets.GITHUB_TOKEN || secrets.CENTRAL_PASSWORD }}
