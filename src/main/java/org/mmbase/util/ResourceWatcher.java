@@ -12,15 +12,16 @@ package org.mmbase.util;
 
 import java.io.File;
 import java.net.URL;
+import java.time.Duration;
 import java.util.*;
-import java.lang.ref.*;
-
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 import org.mmbase.util.logging.*;
 
 /**
  *  Like {@link org.mmbase.util.FileWatcher} but for Resources. If (one of the) file(s) to which the resource resolves
- *  to is added or changed, it's onChange will be triggered, if not a 'more important' one was
+ *  to is added or changed, its onChange will be triggered, if not a 'more important' one was
  *  existing already. If a file is removed, and was the most important one, it will be removed from the filewatcher.
  *
  * @author Michiel Meeuwissen
@@ -94,8 +95,8 @@ public abstract class ResourceWatcher { // TODO implements NodeEventListener  {
      */
     public static void reinitWatchers() {
         synchronized(resourceWatchers) {
-            for (ResourceWatcher rw : resourceWatchers.keySet()) {
-                log.debug("Reinitting watcher " + rw);
+            for (ResourceWatcher rw : new ArrayList<>(resourceWatchers.keySet())) {
+                log.debug("Reiniting watcher " + rw);
                 rw.readdResources();
             }
         }
@@ -104,7 +105,7 @@ public abstract class ResourceWatcher { // TODO implements NodeEventListener  {
     /**
      * Delay setting used for the filewatchers.
      */
-   private long delay = FileWatcher.DEFAULT_DELAY;
+   private LongSupplier delay = () -> FileWatcher.getDefaultDelay().get().toMillis();
 
     /**
      * All resources watched by this ResourceWatcher. A Set of Strings. Often, a ResourceWatcher would watch only one resource.
@@ -114,7 +115,7 @@ public abstract class ResourceWatcher { // TODO implements NodeEventListener  {
     /**
      * When a resource is loaded from a Node, we must know which Nodes correspond to which
      * resource. You could ask the node itself, but if the node happens to be deleted, then you
-     * can't know that any more. Used in {@link #notify(NodeEvent)}
+     * can't know that anymore. Used in {@link #notify(NodeEvent)}
      */
     protected final Map<Integer, String> nodeNumberToResourceName = new HashMap<Integer, String>();
 
@@ -192,7 +193,7 @@ public abstract class ResourceWatcher { // TODO implements NodeEventListener  {
             createFileWatcher(resourceName);
             mapNodeNumber(resourceName);
         } else {
-            log.debug("Not createing file and and node watchers because not running");
+            log.debug("Not creating file and and node watchers because not running");
         }
     }
 
@@ -280,18 +281,22 @@ public abstract class ResourceWatcher { // TODO implements NodeEventListener  {
 
     public synchronized void start() {
         if (! running) {
-            // create and start all filewatchers.
-            for (String resource : getResources()) {
-                //resourceLoader.checkShadowedNewerResources(resource);
-                mapNodeNumber(resource);
-                createFileWatcher(resource);
+            if (delay.getAsLong() > 0) {
+                // create and start all filewatchers.
+                for (String resource : getResources()) {
+                    //resourceLoader.checkShadowedNewerResources(resource);
+                    mapNodeNumber(resource);
+                    createFileWatcher(resource);
+                }
+                /* TODO
+                if (EventManager.getInstance() != null) {
+                    EventManager.getInstance().addEventListener(this);
+                }
+                */
+                running = true;
+            } else {
+                log.service("Not started watching for  " + resources + " since delay < 0");
             }
-            /* TODO
-            if (EventManager.getInstance() != null) {
-                EventManager.getInstance().addEventListener(this);
-            }
-            */
-            running = true;
         } else {
             log.warn("Already running.", new Exception());
         }
@@ -316,11 +321,15 @@ public abstract class ResourceWatcher { // TODO implements NodeEventListener  {
      * Set the delay to observe between each check of the file changes.
      * @param delay The delay in milliseconds
      */
-    public synchronized void setDelay(long delay) {
+    public synchronized void setDelay(LongSupplier delay) {
         this.delay = delay;
         for (FileWatcher fw : fileWatchers.values()) {
             fw.setDelay(delay);
         }
+    }
+
+    public synchronized void setDelay(Supplier<Duration> delay) {
+        setDelay(() -> delay.get().toMillis());
     }
 
     /**
@@ -360,7 +369,7 @@ public abstract class ResourceWatcher { // TODO implements NodeEventListener  {
             add(resource);
         }
         log.debug("Readded resources, now " + resources);
-
+        onChange();
     }
 
     /**
@@ -389,7 +398,7 @@ public abstract class ResourceWatcher { // TODO implements NodeEventListener  {
      * Shows the 'contents' of the filewatcher. It shows a list of files/last modified timestamps.
      */
     public String toString() {
-        return "" + resources + " " + fileWatchers;
+        return resources + " " + fileWatchers;
     }
 
     /**
@@ -402,7 +411,7 @@ public abstract class ResourceWatcher { // TODO implements NodeEventListener  {
      * @since MMBase-1.9.2
      */
     public long getDelay() {
-        return delay;
+        return delay.getAsLong();
     }
 
     /**

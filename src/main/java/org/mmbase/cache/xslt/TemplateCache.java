@@ -9,16 +9,15 @@ See http://www.MMBase.org/license
 */
 package org.mmbase.cache.xslt;
 
-import org.mmbase.cache.Cache;
-import javax.xml.transform.Templates;
-import javax.xml.transform.Source;
+import java.io.Serializable;
+import java.util.*;
+
+import javax.xml.transform.*;
 import javax.xml.transform.stream.StreamSource;
+
+import org.mmbase.cache.Cache;
 import org.mmbase.util.ResourceLoader;
 import org.mmbase.util.ResourceWatcher;
-
-import java.util.*;
-import javax.xml.transform.URIResolver;
-
 import org.mmbase.util.logging.Logger;
 import org.mmbase.util.logging.Logging;
 
@@ -76,7 +75,6 @@ public class TemplateCache extends Cache<TemplateCache.Key, Templates> {
 
     static {
         cache.putCache();
-        templateWatcher.setDelay(10 * 1000); // check every 10 secs if one of the stream source templates was change
         templateWatcher.start();
 
     }
@@ -100,7 +98,7 @@ public class TemplateCache extends Cache<TemplateCache.Key, Templates> {
     /**
      * Remove all entries associated wit a certain url (used by FileWatcher).
      *
-     * @param  The file under concern
+     * @param  file The file under concern
      * @return The number of cache entries removed
      */
 
@@ -132,7 +130,9 @@ public class TemplateCache extends Cache<TemplateCache.Key, Templates> {
     }
     public Templates getTemplates(Source src, URIResolver uri) {
         Key key = new Key(src, uri);
-        if (log.isDebugEnabled()) log.debug("Getting from cache " + key);
+        if (log.isDebugEnabled()) {
+            log.debug("Getting from cache " + key);
+        }
         return get(key);
     }
 
@@ -180,21 +180,32 @@ public class TemplateCache extends Cache<TemplateCache.Key, Templates> {
             return null;
         }
         Key key = new Key(src, uri);
-        Templates res = super.put(key, value);
-        log.debug("Put xslt in cache with key " + key);
-        if (key.getURL() != null) {
-            if (!templateWatcher.getResources().contains(key.getURL())) {
-                templateWatcher.add(key.getURL());
+        if (key.isCacheable()) {
+            final Templates res = super.put(key, value);
+            if (key.watcheable()) {
+                if (!templateWatcher.getResources().contains(key.getURL())) {
+                    if (log.isDebugEnabled()) {
+                        log.debug("Put xslt in cache with key " + key);
+                    }
+                    templateWatcher.add(key.getURL());
+                }
+            } else {
+                if (log.isDebugEnabled()) {
+                    log.debug("Cannot watch " + key);
+                }
             }
+            if (log.isDebugEnabled()) {
+                log.debug("have set watch on  " + key.getURL());
+                log.trace("currently watching: " + templateWatcher);
+            }
+            return res;
         } else {
-            log.debug("Cannot watch null");
+            log.warn("Cannot cache template with key " + key + " because it is not cacheable (no systemid)", new Exception());
+            return null;
         }
-        if (log.isDebugEnabled()) {
-            log.debug("have set watch on  " + key.getURL());
-            log.trace("currently watching: " + templateWatcher);
-        }
-        return res;
     }
+
+
 
 
     /**
@@ -235,7 +246,7 @@ public class TemplateCache extends Cache<TemplateCache.Key, Templates> {
      * Contains the systemid of the XSLT object (if there is one)
      * and the URIResolver.
      */
-    public static class Key {
+    public static class Key implements Serializable {
         private final String  src;
         private final URIResolver uri;
         Key(Source src, URIResolver uri) {
@@ -243,7 +254,7 @@ public class TemplateCache extends Cache<TemplateCache.Key, Templates> {
             this.uri = uri;
         }
         @Override
-            public boolean equals(Object o) {
+        public boolean equals(Object o) {
             if (o instanceof Key) {
                 Key k = (Key) o;
                 return  (src == null ? k.src == null : src.equals(k.src)) &&
@@ -261,9 +272,17 @@ public class TemplateCache extends Cache<TemplateCache.Key, Templates> {
         String getURL() {
             return src;
         }
+        public boolean watcheable() {
+            return src !=  null && src.startsWith("file:");
+        }
+
         @Override
         public String toString() {
-            return "" + src + "/" + uri;
+            return src + "/" + uri;
+        }
+
+        boolean isCacheable() {
+            return src != null;
         }
 
     }

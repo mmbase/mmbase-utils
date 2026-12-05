@@ -43,6 +43,37 @@ public class ResourceLoaderTest {
         assertTrue("non existing resource should not be openable for input", !url.openConnection().getDoInput());
     }
 
+    /**
+     * A name which is an absolute URL must not resolve outside the resource loader
+     */
+    @Test
+    public void absoluteURLs() {
+        assertNull(ResourceLoader.getConfigurationRoot().getResource("https://example.invalid/x.xml"));
+        assertNull(ResourceLoader.getConfigurationRoot().getResource("http://example.invalid/x.xml"));
+        assertNull(ResourceLoader.getConfigurationRoot().getResource("file:/etc/passwd"));
+        assertNull(ResourceLoader.getConfigurationRoot().getChildResourceLoader("builders").getResource("https://example.invalid/x.xml"));
+        assertNull(ResourceLoader.getWebRoot().getResource("https://example.invalid/tmf2/edit/"));
+    }
+
+    /**
+     * ResourceLoader's own http://localhost/NOTFOUND/... URLs are not remote (for database nodes, see mmbase-bridge)
+     */
+    @Test
+    public void isRemote() throws Exception {
+        ResourceLoader root = ResourceLoader.getConfigurationRoot();
+        URL notFound = root.getResource("nonExisting/test.xml");
+        assertTrue(notFound.toString(), notFound.toString().startsWith("http://localhost/NOTFOUND/"));
+        assertFalse(ResourceLoader.isRemote(notFound));
+
+        assertFalse(ResourceLoader.isRemote(new URL("file:/tmp/x.xml")));
+        assertFalse(ResourceLoader.isRemote(null));
+
+        // the same URL, but not made by ResourceLoader, would really use the network
+        assertTrue(ResourceLoader.isRemote(new URL("http://localhost/node/caches.xml")));
+        assertTrue(ResourceLoader.isRemote(new URL("https://example.invalid/x.xml")));
+        assertTrue(ResourceLoader.isRemote(new URL("ftp://example.invalid/x.xml")));
+    }
+
     @Test
     public void builders2() throws java.io.IOException {
         List<URL> xmls1 = ResourceLoader.getConfigurationRoot().getChildResourceLoader("builders").getResourceList("/properties.xml");

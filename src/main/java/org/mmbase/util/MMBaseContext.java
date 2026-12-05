@@ -55,6 +55,8 @@ public class MMBaseContext implements ServletContextListener {
     private static String encoding = null;
     private static String host = null;
     private static String dataDirString;
+    private static File cachedDataDir;
+    private static boolean cachedDataDirWithServletContext = false;
     private static boolean shownDataDir = false;
 
 
@@ -536,9 +538,12 @@ public class MMBaseContext implements ServletContextListener {
     /**
      * @since MMBase-2.0
      */
-    public static File getDataDir() {
+    public static synchronized File getDataDir() {
 
         javax.servlet.ServletContext sc = MMBaseContext.getServletContext();
+        if (cachedDataDir != null && (cachedDataDirWithServletContext || sc == null)) {
+            return cachedDataDir;
+        }
         if (dataDirString == null) {
             if (sc == null) {
                 dataDirString = "data";
@@ -600,6 +605,8 @@ public class MMBaseContext implements ServletContextListener {
             LOG.info("MMBase data dir: " + dataDir);
             shownDataDir = true;
         }
+        cachedDataDir = dataDir;
+        cachedDataDirWithServletContext = sc != null;
         return dataDir;
 
     }
@@ -610,6 +617,7 @@ public class MMBaseContext implements ServletContextListener {
         if (dataDirString != null && ! dataDirString.equals(setting)) throw new IllegalStateException();
         if ("".equals(setting)) setting = null;
         dataDirString = setting;
+        cachedDataDir = null;
         if (! new File(dataDirString).canWrite()) {
             LOG.warn("The data dir " + dataDirString + " is not writable");
         }

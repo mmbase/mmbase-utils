@@ -13,9 +13,17 @@ import java.io.*;
 import java.lang.reflect.Method;
 import java.util.*;
 import java.net.URL;
-
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.ParserConfigurationException;
+import javax.xml.parsers.SAXParserFactory;
 import javax.xml.transform.*;
-import javax.xml.parsers.*;
+import javax.xml.transform.dom.DOMSource;
+import javax.xml.transform.sax.SAXSource;
 import javax.xml.transform.stream.StreamResult;
 import javax.xml.transform.stream.StreamSource;
 import javax.xml.transform.dom.DOMSource;
@@ -25,6 +33,8 @@ import org.mmbase.cache.xslt.*;
 import org.mmbase.util.logging.Logger;
 import org.mmbase.util.logging.Logging;
 import org.w3c.dom.Document;
+import org.xml.sax.InputSource;
+import org.xml.sax.XMLReader;
 
 
 /**
@@ -125,7 +135,6 @@ public class XSLTransformer {
      * @since MMBase-1.8
      */
     public static void transform(Source xml, URL xslFile, Result result, Map<String, Object> params, boolean considerDir) throws TransformerException {
-        TemplateCache cache= TemplateCache.getCache();
         Source xsl;
         try {
             xsl = new StreamSource(xslFile.openStream());
@@ -136,31 +145,56 @@ public class XSLTransformer {
             xsl.setSystemId(xslFile.toString());
         } catch (Exception e) {
         }
-        URIResolver uri;
+
+        URIResolver uriResolver;
         if (considerDir) {
             try {
-                uri = new org.mmbase.util.xml.URIResolver(new URL(xslFile, "."));
+                // a stylesheet which itself is on another server, may include or import from there.
+                boolean remote = org.mmbase.util.ResourceLoader.isRemote(xslFile);
+                uriResolver = new org.mmbase.util.xml.URIResolver(new URL(xslFile, "."), null, remote || org.mmbase.util.xml.URIResolver.DEFAULT_ALLOW_REMOTE);
             } catch (java.net.MalformedURLException mfe) {
                 // oddd..
                 throw new TransformerException(mfe.getMessage(), mfe);
             }
         } else {
-            uri = new org.mmbase.util.xml.URIResolver();
+            uriResolver = new org.mmbase.util.xml.URIResolver();
         }
-        Templates cachedXslt = cache.getTemplates(xsl, uri);
+        transform(xml, xsl, uriResolver, result, params);
+    }
+
+    /**
+     * @since MMBase-1.9.7
+     */
+    public static void transform(Source xml, Source xsl, Result result, Map<String, Object> params) throws TransformerException {
+        transform(xml, xsl, new org.mmbase.util.xml.URIResolver(), result, params );
+    }
+
+    /**
+     * @since MMBase-1.9.7
+     */
+    protected static void transform(Source xml, Source xsl, URIResolver uriResolver, Result result, Map<String, Object> params) throws TransformerException {
+        TemplateCache cache = TemplateCache.getCache();
+
+        Templates cachedXslt = cache.getTemplates(xsl, uriResolver);
         if (log.isDebugEnabled()) {
             // log.debug("Size of cached XSLT " + SizeOf.getByteSize(cachedXslt) + " bytes");
-            log.debug("Size of URIResolver " + SizeOf.getByteSize(uri) + " bytes");
+            log.debug("Size of URIResolver " + SizeOf.getByteSize(uriResolver) + " bytes");
             log.debug("template cache sze " + cache.size() + " entries");
         }
         if (cachedXslt == null) {
-            TransformerFactory tf = FactoryCache.getCache().getFactory(uri);
+            TransformerFactory tf = FactoryCache.getCache().getFactory(uriResolver);
+            tf.setURIResolver(uriResolver);
             cachedXslt = tf.newTemplates(xsl);
-            cache.put(xsl, cachedXslt, uri);
+            if (cachedXslt == null) {
+                log.warn("Could not create template for " + uriResolver + ": " + xsl.getSystemId());
+            }
+            cache.put(xsl, cachedXslt, uriResolver);
         } else {
             if (log.isDebugEnabled()) log.debug("Used xslt from cache with " + xsl.getSystemId());
         }
         Transformer transformer = cachedXslt.newTransformer();
+        transformer.setURIResolver(uriResolver);
+
         //Transformer transformer = TransformerFactory.newInstance().newTransformer();
         if (log.isDebugEnabled()) {
             log.debug("Size of transformer " + SizeOf.getByteSize(transformer) + " bytes");
@@ -171,12 +205,38 @@ public class XSLTransformer {
                 transformer.setParameter(entry.getKey(), entry.getValue());
             }
         }
-        transformer.transform(xml, result);
+        // Register EntityResolver with the XML source
+        Source xmlSource = xml;
+        if (!(xml instanceof DOMSource)) {
+            // For StreamSource and other source types, wrap in SAXSource with EntityResolver
+            try {
+                SAXParserFactory spf = SAXParserFactory.newInstance();
+                spf.setNamespaceAware(true);
+                XMLReader xmlReader = spf.newSAXParser().getXMLReader();
+                xmlReader.setEntityResolver(new org.mmbase.util.xml.EntityResolver(true));
+                InputSource inputSource = new InputSource(xml.getSystemId());
+                if (xml instanceof StreamSource) {
+                    StreamSource ss = (StreamSource) xml;
+                    if (ss.getInputStream() != null) {
+                        inputSource.setByteStream(ss.getInputStream());
+                    } else if (ss.getReader() != null) {
+                        inputSource.setCharacterStream(ss.getReader());
+                    }
+                }
+                xmlSource = new SAXSource(xmlReader, inputSource);
+            } catch (Exception e) {
+                log.warn("Could not set up EntityResolver for XML source: " + e.getMessage());
+                // Fall back to original source
+                xmlSource = xml;
+            }
+        }
+
+        transformer.transform(xmlSource, result);
     }
 
     /**
-     * Perfoms XSL Transformation on XML-file which is parsed MMBase
-     * specificly (useing MMBasse EntityResolver and Errorhandler).
+     * Performs XSL Transformation on XML-file which is parsed MMBase
+     * specifically (using MMBasse EntityResolver and Errorhandler).
      * @javadoc
      *
      * @since MMBase-1.6
@@ -209,8 +269,8 @@ public class XSLTransformer {
 
     /**
      * Can be used to transform a directory of XML-files. Of course the result must be written to files too.
-     *
-     * The transformations will be called with a paramter "root" which
+     * <p>
+     * The transformations will be called with a parameter "root" which
      * points back to the root directory relatively. You need this
      * when all your transformations results (probably html's) need to
      * refer to the same file which is relative to the root of the transformation.
@@ -228,7 +288,7 @@ public class XSLTransformer {
         if (! resultDir.isDirectory()) {
             throw  new TransformerException("" + resultDir + " is not a directory");
         }
-        if (params == null) params = new HashMap<String,Object>();
+        if (params == null) params = new HashMap<>();
 
         List<String> exclude = (List<String>) params.get("exclude");
 
@@ -241,9 +301,9 @@ public class XSLTransformer {
                 File resultSubDir = new File(resultDir, element.getName());
                 Map<String,Object> myParams;
                 if (params == null) {
-                    myParams = new HashMap<String,Object>();
+                    myParams = new HashMap<>();
                 } else {
-                    myParams = new HashMap<String,Object>(params);
+                    myParams = new HashMap<>(params);
                 }
 
                 if (myParams.get("root") == null) {
@@ -317,7 +377,7 @@ public class XSLTransformer {
 
         } else {
             boolean namespaceaware = true;
-            Map<String, Object> params = new HashMap<String, Object>();
+            Map<String, Object> params = new HashMap<>();
             if (argv.length > 3) {
                 for (int i = 3; i<argv.length; i++) {
                     String key = argv[i];
