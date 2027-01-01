@@ -124,6 +124,7 @@ public final class Impl implements Logger {
         }
     }
 
+    // javadoc inherited
     @Override
     public void setLevel(Level p) {
         logger.setLevel(getJavaLevel(p));

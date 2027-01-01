@@ -56,15 +56,11 @@ public class ResourceLoaderTest {
     }
 
     /**
-     * ResourceLoader's own http://localhost/... URLs (database nodes, not found) are not remote
+     * ResourceLoader's own http://localhost/NOTFOUND/... URLs are not remote (for database nodes, see mmbase-bridge)
      */
     @Test
     public void isRemote() throws Exception {
         ResourceLoader root = ResourceLoader.getConfigurationRoot();
-        URL node = ResourceLoaderTestAccess.nodeURL("caches.xml");
-        assertEquals("http://localhost/node/caches.xml", node.toString());
-        assertFalse(ResourceLoader.isRemote(node));
-
         URL notFound = root.getResource("nonExisting/test.xml");
         assertTrue(notFound.toString(), notFound.toString().startsWith("http://localhost/NOTFOUND/"));
         assertFalse(ResourceLoader.isRemote(notFound));

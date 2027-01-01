@@ -9,6 +9,7 @@ See http://www.MMBase.org/license
 */
 package org.mmbase.util.xml;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.ByteArrayInputStream;
@@ -22,7 +23,10 @@ import org.mmbase.util.Casting;
 import org.mmbase.util.ResourceLoader;
 import org.mmbase.util.logging.*;
 
+import org.mmbase.util.xml.resolvers.Resolvers;
 import org.xml.sax.InputSource;
+import org.xml.sax.SAXException;
+import org.xmlresolver.XMLResolver;
 
 /**
  * Take the systemId and converts it into a local file, using the MMBase config path
@@ -34,7 +38,27 @@ import org.xml.sax.InputSource;
  */
 public class EntityResolver implements org.xml.sax.EntityResolver {
 
-    public static final String DOMAIN = "http://www.mmbase.org/";
+    private static final String[] DOMAINS = {
+        "https://www.mmbase.org/",
+        "http://www.mmbase.org/"
+    };
+
+    public static final String DOMAIN = DOMAINS[0];
+
+    private boolean isMMBaseDomain(String s) {
+        return s.startsWith(DOMAINS[0]) || s.startsWith(DOMAINS[1]);
+    }
+    private  String asMMResource(String s) {
+        if (s.startsWith(DOMAINS[0])) {
+            return s.substring(DOMAINS[0].length());
+        } else if (s.startsWith(DOMAINS[1])) {
+            return s.substring(DOMAINS[1].length());
+        } else {
+            throw new IllegalArgumentException();
+        }
+    }
+
+
     public static final String DTD_SUBPATH = "dtd/";
     public static final String XMLNS_SUBPATH = "xmlns/";
     private static final String XSD_SUBPATH = "xsd/"; // deprecated
@@ -46,14 +70,16 @@ public class EntityResolver implements org.xml.sax.EntityResolver {
 
     private static final String MMRESOURCES = "/org/mmbase/resources/";
 
-    private static Map<String, Resource> publicIDtoResource = new ConcurrentHashMap<String, Resource>();
+    private static final Map<String, Resource> publicIDtoResource = new ConcurrentHashMap<String, Resource>();
     // This maps public id's to classes which are know to be able to parse this XML's.
     // The package of these XML's will also contain the resources with the DTD.
 
     /**
      * XSD's have only system ID
      */
-    private static Map<String, Resource> systemIDtoResource = new ConcurrentHashMap<String, Resource>();
+    private static final Map<String, Resource> systemIDtoResource = new ConcurrentHashMap<String, Resource>();
+
+    private static final XMLResolver xmlResolver = Resolvers.getResolver();
 
 
     /**
@@ -67,7 +93,7 @@ public class EntityResolver implements org.xml.sax.EntityResolver {
         }
     }
     static class StringResource extends Resource {
-        private String string;
+        private final String string;
         StringResource(String s) {
             string = s;
         }
@@ -79,6 +105,15 @@ public class EntityResolver implements org.xml.sax.EntityResolver {
                 log.error(uee); // WTF
                 return new ByteArrayInputStream(string.getBytes());
             }
+        }
+    }
+    static class ClassPathResource extends Resource {
+        private final String resource;
+        ClassPathResource(String r) {
+            resource = r;
+        }
+        InputStream getStream() {
+            return EntityResolver.class.getResourceAsStream(resource);
         }
     }
     static class FileResource extends Resource {
@@ -111,6 +146,9 @@ public class EntityResolver implements org.xml.sax.EntityResolver {
             if (stream == null && clazz != null) {
                 stream = clazz.getResourceAsStream(getResource());
             }
+            if (stream == null) {
+                log.info("Could not find " + file);
+            }
             return stream;
         }
 
@@ -127,11 +165,14 @@ public class EntityResolver implements org.xml.sax.EntityResolver {
         org.mmbase.util.xml.DocumentReader.registerPublicIDs();
 
         registerSystemID("http://www.w3.org/2001/03/xml.xsd",       "xml.xsd", null);
+        registerSystemID("https://www.w3.org/2001/03/xml.xsd",       "xml.xsd", null);
         registerSystemID("http://www.w3.org/2001/03/XMLSchema.dtd", "XMLSchema.dtd", null);
+        registerSystemID("https://www.w3.org/2001/03/XMLSchema.dtd", "XMLSchema.dtd", null);
         registerSystemID("http://www.w3.org/2001/03/datatypes.dtd", "datatypes.dtd", null);
 
         //registerSystemID("https://www.oasis-open.org/docbook/xml/4.1.2/docbookx.dtd", "docbookx.dtd", null);
         //registerSystemID("https://www.oasis-open.org/docbook/xml/4.1.2/dbnotnx.mod", "dbnotnx.mod", null);
+        registerSystemID("https://www.w3.org/2001/03/datatypes.dtd", "datatypes.dtd", null);
     }
 
 
@@ -153,13 +194,23 @@ public class EntityResolver implements org.xml.sax.EntityResolver {
      * @todo EXPERIMENTAL
      * @since MMBase-1.8
      */
-    public static void registerSystemID(String systemID, String xsd, Class<?> c) {
-        systemIDtoResource.put(systemID, new FileResource(c, xsd));
+    public static void registerSystemID(String systemID, String resource, Class<?> c) {
+        systemIDtoResource.put(systemID, new FileResource(c, resource));
+        if (systemID.startsWith("http://www.mmbase.org/")) {
+            systemIDtoResource.put("https://www.mmbase.org/" + systemID.substring("http://www.mmbase.org/".length()), new FileResource(c, resource));
+        }
         if (log.isDebugEnabled()) {
-            log.debug("systemIDtoResource: " + systemID + " " + xsd + (c != null ? c.getName() : "NULL") + " " + systemIDtoResource.get(systemID));
+            log.debug("systemIDtoResource: " + systemID + " " + resource + (c != null ? c.getName() : "NULL") + " " + systemIDtoResource.get(systemID));
         }
 
     }
+
+    static void registerSystemID(String systemID, Resource resource) {
+        systemIDtoResource.put(systemID,  resource);
+        if (systemID.startsWith("https:")) {
+            systemIDtoResource.put("http:" + systemID.substring("https:".length()), resource);
+        }
+     }
 
     private final String definitionPath;
 
@@ -288,15 +339,17 @@ public class EntityResolver implements org.xml.sax.EntityResolver {
      * Takes the systemId and returns the local location of the dtd/xsd
      */
     @Override
-    public InputSource resolveEntity(final String publicId, final String systemId) {
+    public InputSource resolveEntity(final String publicId, final String systemId) throws IOException, SAXException {
         if (log.isDebugEnabled()) {
             log.debug("resolving PUBLIC " + publicId + " SYSTEM " + systemId);
         }
 
+
         InputStream definitionStream = null;
         String encoding = "UTF-8";
 
-        if ("http://www.mmbase.org/mmentities.ent".equals(systemId)) {
+        if ("http://www.mmbase.org/mmentities.ent".equals(systemId) ||
+            "https://www.mmbase.org/mmentities.ent".equals(systemId)) {
             log.debug("Reding mmbase entities for " + systemId + " " + publicId);
             //StringBuilder sb = new StringBuilder();
             //Class c = org.mmbase.framework.Framework.class;
@@ -337,24 +390,24 @@ public class EntityResolver implements org.xml.sax.EntityResolver {
         if (definitionStream == null) { // not succeeded with publicid, go trying with systemId
             log.debug("No definition stream yet");
             //does systemId contain a mmbase-dtd
-            if ((systemId == null) || (! systemId.startsWith(DOMAIN))) {
+            if ((systemId == null) || (! isMMBaseDomain(systemId))) {
                 // it's a systemId we can't do anything with,
                 // so let the parser decide what to do
 
                 if (validate) {
                     log.debug("Cannot resolve " + systemId + ", but needed for validation leaving to parser.");
                     log.debug("Find culpit: ", new Exception());
-                    return null;
-                } else if (systemId.endsWith(".dtd")) {
+                    return xmlResolver.getEntityResolver().resolveEntity(publicId, systemId);
+                } else if (systemId != null && systemId.endsWith(".dtd")) {
                     // perhaps this should not be done if it is about resolving _entities_ rather then dtd.
                     log.debug("Not validating, no need to resolve DTD (?), returning empty resource for " + systemId);
                     return new InputSource(new ByteArrayInputStream(new byte[0]));
                 } else {
                     log.debug("Cannot resolve " + systemId + ", leaving to parser.");
-                    return null;
+                    return xmlResolver.getEntityResolver().resolveEntity(publicId, systemId);
                 }
             } else {
-                final String mmResource = systemId.substring(DOMAIN.length());
+                final String mmResource = asMMResource(systemId);
                 // first, try MMBase config directory (if initialized)
                 if (log.isDebugEnabled()) {
                     log.debug("mmbase resource " + ResourceLoader.getConfigurationRoot().getResource(mmResource));
@@ -393,10 +446,13 @@ public class EntityResolver implements org.xml.sax.EntityResolver {
                     } else {
                         log.service("Could not find MMBase entity '" + publicId + " " +  systemId + "' (did you make a typo?), returning null, system id will be used (needing a connection, or put in config dir)");
                     }
-                    // not sure, probably should return 'null' after all, then it will be resolved with internet.
-                    // but this can not happen, in fact...
-                    //return new InputSource(new StringReader(""));
-                    // FAILED
+                    InputSource s = xmlResolver.getEntityResolver().resolveEntity(publicId, systemId);
+                    if (s != null) {
+                        log.debug("Resolved by xmlresolver: " + s.getSystemId());
+                        return s;
+                    }
+                    log.info("Not resolving PUBLIC " + publicId + " SYSTEM " + systemId);
+
                     return null;
                 }
             }

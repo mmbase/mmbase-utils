@@ -9,10 +9,17 @@ See http://www.MMBase.org/license
 */
 package org.mmbase.cache;
 
-import java.util.*;
-
-import org.mmbase.util.*;
-import org.mmbase.cache.implementation.*;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+import org.mmbase.util.HashCodeUtil;
+import org.mmbase.util.SizeMeasurable;
+import org.mmbase.util.SizeOf;
 import org.mmbase.util.logging.Logger;
 import org.mmbase.util.logging.Logging;
 import org.mmbase.util.xml.DocumentReader;
@@ -28,15 +35,21 @@ abstract public class Cache<K, V> implements SizeMeasurable, Map<K, V>, CacheMBe
 
     private static final Logger log = Logging.getLoggerInstance(Cache.class);
 
+    /**
+     * Internal lock that always exists, used to protect changes to the
+     * {@link #implementation} reference itself. This avoids relying on an
+     * optional implementation-provided lock when swapping implementations.
+     */
+    private final ReadWriteLock implementationLock = new ReentrantReadWriteLock();
+
     private boolean active = true;
     protected int maxEntrySize = -1; // no maximum/ implementation does not support;
 
     /**
      * @since MMBase-1.8
      */
-    private CacheImplementationInterface<K, V> implementation;
+    protected volatile CacheImplementationInterface<K, V> implementation;
 
-    protected volatile Object lock; //
 
     /**
      * The number of times an element was successfully retrieved from this cache.
@@ -53,45 +66,61 @@ abstract public class Cache<K, V> implements SizeMeasurable, Map<K, V>, CacheMBe
      */
     private long puts = 0;
 
+    /**
+     * Thread-local storage of the lock used for the last write lock acquisition
+     * in this thread. This ensures that writeUnlock() always unlocks the same
+     * lock instance that was locked by writeLock(), even if the implementation
+     * is changed in between.
+     */
+    private final ThreadLocal<Lock> writeThreadLocalLock = new ThreadLocal<Lock>();
+
+    /**
+     * Thread-local storage of the lock used for the last read lock acquisition
+     * in this thread. This ensures that readUnlock() always unlocks the same
+     * lock instance that was locked by readLock(), even if the implementation
+     * is changed in between.
+     */
+    private final ThreadLocal<Lock> readThreadLocalLock = new ThreadLocal<Lock>();
+
+
     public Cache(int size) {
         // See: http://www.mmbase.org/jira/browse/MMB-1486
-        implementation = new LRUCache<K, V>(size);
-        lock           = implementation.getLock();
-        //implementation = new LRUHashtable<K, V>(size);
-
+        implementation = CacheManager.getInstance().createDefaultImplementation(getName(), size);
         log.service("Creating cache " + getName() + ": " + getDescription());
     }
 
-    @SuppressWarnings("unchecked")
-    void setImplementation(String clazz, Map<String,String> configValues) {
-        synchronized(lock) {
-            clear();
-            try {
-
-                Class<?> clas = Class.forName(clazz);
-                if (implementation == null || (! clas.equals(implementation.getClass()))) {
-                    log.info("Setting implementation of " + this + " to " + clas);
-                    implementation = (CacheImplementationInterface<K,V>) clas.newInstance();
-                    implementation.config(configValues);
-                    lock = implementation.getLock();
-                }
-            } catch (ClassNotFoundException cnfe) {
-                log.error("For cache " + this + " " + cnfe.getClass().getName() + ": " + cnfe.getMessage());
-            } catch (InstantiationException ie) {
-                log.error("For cache " + this + " " + ie.getClass().getName() + ": " + ie.getMessage());
-            } catch (IllegalAccessException iae) {
-                log.error("For cache " + this + " " + iae.getClass().getName() + ": " + iae.getMessage());
+    void setDefaultImplementation(int size) {
+        implementationLock.writeLock().lock();
+        try {
+            CacheImplementationInterface<K, V> oldImpl = implementation;
+            CacheImplementationInterface<K, V> newImpl = CacheManager.getInstance().createDefaultImplementation(getName(), size);
+            if (!newImpl.getClass().equals(oldImpl.getClass())) {
+                clear();
+                log.info("Setting default implementation of " + this + " to " + newImpl);
+                implementation = newImpl;
             }
+        } finally {
+            implementationLock.writeLock().unlock();
         }
+
     }
 
-    /**
-     * If you want to structurally modify this cache, synchronize on this object.
-     *
-     * @since MMBase-1.8.6
-     */
-    public final Object getLock() {
-        return lock;
+    void setImplementation(int size, String clazz, Map<String,String> configValues) {
+        implementationLock.writeLock().lock();
+        try {
+            CacheImplementationInterface<K, V> oldImpl = implementation;
+            try {
+                if (oldImpl == null || (!clazz.equals(oldImpl.getClass().getName()))) {
+                    clear();
+                    log.info("Setting implementation of " + this + " to " + clazz);
+                    implementation = CacheManager.getInstance().createImplementation(size, clazz, getName(), configValues);
+                }
+            } catch (RuntimeException iae) {
+                log.error("For cache " + this + " " + iae.getClass().getName() + ": " + iae.getMessage());
+            }
+        } finally {
+            implementationLock.writeLock().unlock();
+        }
     }
 
     /**
@@ -174,6 +203,23 @@ abstract public class Cache<K, V> implements SizeMeasurable, Map<K, V>, CacheMBe
         return implementation.getClass();
     }
 
+
+    /**
+     * @since MMBase-1.9.7
+     */
+    @Override
+    public String getImplementationClassName() {
+        return implementation.getClass().getName();
+    }
+
+    /**
+     * @since MMBase-1.9.7
+     */
+    @Override
+    public void setImplementationClassName(String className) {
+        setImplementation(getMaxSize(), className, null);
+    }
+
     /**
      * Checks whether the key object should be cached.
      * This method returns <code>false</code> if either the current cache is inactive, or the object to cache
@@ -183,10 +229,9 @@ abstract public class Cache<K, V> implements SizeMeasurable, Map<K, V>, CacheMBe
      * @since MMBase-1.8
      */
     protected boolean checkCachePolicy(Object key) {
-        CachePolicy policy = null;
         if (active) {
             if (key instanceof Cacheable) {
-                policy = ((Cacheable)key).getCachePolicy();
+                CachePolicy policy = ((Cacheable)key).getCachePolicy();
                 if (policy != null) {
                     return policy.checkPolicy(key);
                 }
@@ -357,37 +402,40 @@ abstract public class Cache<K, V> implements SizeMeasurable, Map<K, V>, CacheMBe
     @Override
     public int getByteSize(SizeOf sizeof) {
         int size = 26;
-        if (implementation instanceof SizeMeasurable) {
-            size += ((SizeMeasurable) implementation).getByteSize(sizeof);
-        } else {
-            // sizeof.sizeof(implementation) does not work because this.equals(implementation)
-            synchronized(lock) {
+        try {
+            if (implementation instanceof SizeMeasurable) {
+                size += ((SizeMeasurable) implementation).getByteSize(sizeof);
+            } else {
+                // sizeof.sizeof(implementation) does not work because this.equals(implementation)
                 for (Map.Entry<K, V> entry : implementation.entrySet()) {
                     size += sizeof.sizeof(entry.getKey());
                     size += sizeof.sizeof(entry.getValue());
                 }
             }
+        } finally {
         }
         return size;
     }
 
     /**
      * Returns the sum of bytesizes of every key and value. This may count too much, because objects
-     * (like Nodes) may occur in more then one value, but this is considerably cheaper then {@link
+     * (like Nodes) may occur in more than one value, but this is considerably cheaper then {@link
      * #getByteSize()}, which has to keep a Collection of every counted object.
      * @since MMBase-1.8
      */
     public int getCheapByteSize() {
         int size = 0;
-        SizeOf sizeof = new SizeOf();
-        synchronized(lock) {
+        try {
+            SizeOf sizeof = new SizeOf();
             for (Map.Entry<K, V> entry : implementation.entrySet()) {
                 size += sizeof.sizeof(entry.getKey());
                 size += sizeof.sizeof(entry.getValue());
                 sizeof.clear();
             }
+            return size;
+        } finally {
+
         }
-        return size;
     }
 
 
@@ -497,6 +545,13 @@ abstract public class Cache<K, V> implements SizeMeasurable, Map<K, V>, CacheMBe
 
 
     /**
+     * @since 1.9.7
+     */
+    public void shutdown() {
+        implementation.shutdown();
+    }
+
+    /**
      * Puts this cache in the caches repository.
      * @see CacheManager#putCache(Cache)
      */
@@ -514,12 +569,15 @@ abstract public class Cache<K, V> implements SizeMeasurable, Map<K, V>, CacheMBe
         if(!"".equals(clazz)) {
             Element cacheImpl = DocumentReader.getElementByPath(cacheElement, "cache.implementation");
             Map<String,String> configValues = new HashMap<String,String>();
+            configValues.put(CacheManager.CACHE_NAME, getName());
             for (Element attrNode: DocumentReader.getChildElements(cacheImpl, "param")) {
                 String paramName = attrNode.getAttribute("name");
                 String paramValue = DocumentReader.getElementValue(attrNode);
                 configValues.put(paramName, paramValue);
             }
-            setImplementation(clazz, configValues);
+            setImplementation(getMaxSize(), clazz, configValues);
+        } else {
+            setDefaultImplementation(getMaxSize());
         }
         String status = DocumentReader.getElementValue(DocumentReader.getElementByPath(cacheElement, "cache.status"));
         setActive(status.equalsIgnoreCase("active"));

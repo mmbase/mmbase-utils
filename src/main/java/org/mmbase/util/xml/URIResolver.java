@@ -9,23 +9,28 @@ See http://www.MMBase.org/license
 */
 package org.mmbase.util.xml;
 
-import javax.xml.transform.*;
-import javax.xml.transform.stream.*;
 import java.io.*;
-import java.net.*;
-import java.util.*;
-
-import org.mmbase.util.SizeMeasurable;
+import java.net.MalformedURLException;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
+import javax.xml.transform.Source;
+import javax.xml.transform.TransformerException;
+import javax.xml.transform.stream.StreamSource;
+import org.mmbase.util.IOUtil;
 import org.mmbase.util.ResourceLoader;
+import org.mmbase.util.SizeMeasurable;
 import org.mmbase.util.logging.Logger;
 import org.mmbase.util.logging.Logging;
+import org.mmbase.util.xml.resolvers.Resolvers;
+import org.xmlresolver.XMLResolver;
 
 /**
  * This URIResolver can be used to resolve URI's, also in TransformerFactory's.
- *
+ * <p>
  * It has knowledge of a kind of path (as used by shells). Every entry
  * of this path is labeled with a 'prefix'.
- *
+ * <p>
  * This path always has at least (and on default) two entries:
 
  <ol>
@@ -33,8 +38,8 @@ import org.mmbase.util.logging.Logging;
    <li> MMBase configuration directory (prefix: 'mm:') </li>
  </ol>
 
- * Optionially you can add other dirs  between these two.
- *
+ * Optionally you can add other dirs  between these two.
+ * <p>
  * When you start searching in the current working dir, and the URI
  * does not point to an existing file, it starts searching downwards in
  * this list, until it finds a file that does exist.
@@ -51,7 +56,7 @@ public class URIResolver implements javax.xml.transform.URIResolver, SizeMeasura
     private static final Logger log = Logging.getLoggerInstance(URIResolver.class);
 
     private EntryList     dirs;  // prefix -> URL pairs
-    private int           hashCode;
+    private final int           hashCode;
 
     /**
      * Whether resolvers may fetch from other servers (http:, https:, ftp:), if not specified otherwise in the
@@ -61,6 +66,8 @@ public class URIResolver implements javax.xml.transform.URIResolver, SizeMeasura
     public static final boolean DEFAULT_ALLOW_REMOTE = Boolean.getBoolean("mmbase.uriresolver.allowRemote");
 
     private final boolean allowRemote;
+
+    private final XMLResolver xmlResolver = Resolvers.getResolver();
 
 
     /**
@@ -211,8 +218,10 @@ public class URIResolver implements javax.xml.transform.URIResolver, SizeMeasura
      */
     public List<String> getPrefixPath() {
         List<String> result = new ArrayList<String>();
-        for (Entry entry : dirs) {
-            result.add(entry.getPrefix() + entry.getDir().toString());
+        if (dirs != null) {
+            for (Entry entry : dirs) {
+                result.add(entry.getPrefix() + entry.getDir().toString());
+            }
         }
         return result;
     }
@@ -233,9 +242,6 @@ public class URIResolver implements javax.xml.transform.URIResolver, SizeMeasura
             return null;
         }
     }
-
-
-
 
 
     public URL resolveToURL(final String href,  final String base) throws TransformerException {
@@ -332,14 +338,31 @@ public class URIResolver implements javax.xml.transform.URIResolver, SizeMeasura
         try {
             URL u = resolveToURL(href, base);
             if (u == null) {
-                if (! allowRemote && isRemote(href, base)) {
-                    // Returning null would make the XSLT processor fetch it itself.
-                    throw new TransformerException("Not fetching " + href + " (base " + base + "): resolving remote resources is not allowed by " + this);
+                if (! allowRemote) {
+                    // XMLResolver would fetch anything which is not in its catalogs itself,
+                    // so only use it if the catalogs map it to something local.
+                    org.xmlresolver.ResourceResponse r = xmlResolver.lookupUri(href, base);
+                    java.net.URI local = r != null && r.isResolved() ? r.getResolvedURI() : null;
+                    if (local == null || isRemote(local.getScheme())) {
+                        if (isRemote(href, base)) {
+                            // Returning null would make the XSLT processor fetch it itself.
+                            throw new TransformerException("Not fetching " + href + " (base " + base + "): resolving remote resources is not allowed by " + this);
+                        }
+                        log.debug("Didn't resolve " + href);
+                        return null;
+                    }
+                }
+                Source s = xmlResolver.getURIResolver().resolve(href, base);
+                if (s != null) {
+                    log.debug("Resolved " + href + " to " + s.getSystemId() + " using XMLResolver");
+                    return s;
                 }
                 log.debug("Didn't resolve " + href);
                 return null;
             }
-            Source source = new StreamSource(u.openStream());
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            IOUtil.copy(u.openStream(), bytes);
+            Source source = new StreamSource(new ByteArrayInputStream(bytes.toByteArray()));
             source.setSystemId(u.toString());
             return source;
         } catch (TransformerException te) {

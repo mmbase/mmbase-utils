@@ -10,27 +10,32 @@ See http://www.MMBase.org/license
 package org.mmbase.util;
 
 // general
+
 import java.io.*;
-import java.util.*;
-import java.util.concurrent.*;
-import java.util.regex.Pattern;
 import java.net.*;
 
-// used for resolving in servlet-environment
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.regex.Pattern;
+
 import javax.servlet.ServletContext;
 import javax.servlet.http.HttpServletRequest;
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.transform.*;
+import javax.xml.transform.Transformer;
+import javax.xml.transform.dom.DOMSource;
+import javax.xml.transform.stream.StreamResult;
 
 
 // XML stuff
 import org.w3c.dom.Document;
 import org.w3c.dom.DocumentType;
 import org.xml.sax.InputSource;
-import javax.xml.transform.*;
-import javax.xml.transform.Transformer;
-import javax.xml.parsers.DocumentBuilder;
-import javax.xml.transform.stream.StreamResult;
-import javax.xml.transform.dom.DOMSource;
 
+// used for resolving in servlet-environment
+// used for resolving in MMBase database
+// XML stuff
 // used for Unicode Escaping when editing property files
 import org.mmbase.util.transformers.*;
 import org.mmbase.core.event.*;
@@ -249,13 +254,18 @@ public class ResourceLoader extends ClassLoader {
      * @param sc The ServletContext used for determining the mmbase configuration directory. Or <code>null</code>.
      */
     public static  synchronized void init(ServletContext sc) {
-        servletContext = sc;
-        // reset both roots, they will be redetermined using servletContext.
-        configRootNeedsInit = true;
-        webRootNeedsInit    = true;
-        log.debug("Inited with " + sc);
-        if (sc != null) {
-            EventManager.getInstance().propagateEvent(new SystemEvent.ResourceLoaderChange());
+        if (servletContext != null && sc != null && servletContext != sc) {
+            log.warn("ResourceLoader was initialized with " + servletContext + ", now reinitializing with " + sc);
+        }
+        if (servletContext != sc) {
+            servletContext = sc;
+            // reset both roots, they will be redetermined using servletContext.
+            configRootNeedsInit = true;
+            webRootNeedsInit    = true;
+            log.debug("Inited with " + sc);
+            if (sc != null) {
+                EventManager.getInstance().propagateEvent(new SystemEvent.ResourceLoaderChange());
+            }
         }
     }
 
@@ -504,7 +514,7 @@ public class ResourceLoader extends ClassLoader {
 
     /**
      * Whether the URL would be fetched from another server. URL's on http: (or https:, ftp:) are, except the ones made
-     * by ResourceLoader itself or its {@link URLStreamHandlerFactory}'s, like <code>http://localhost/node/caches.xml</code> for resources stored in the database,
+     * by ResourceLoader itself or its {@link URLStreamHandlerFactory}s, like <code>http://localhost/node/caches.xml</code> for resources stored in the database,
      * or <code>http://localhost/NOTFOUND/...</code>: those have their own handlers, and don't use the network.
      * @since MMBase-1.9.8
      */
@@ -520,9 +530,13 @@ public class ResourceLoader extends ClassLoader {
             // openConnection does not connect yet
             URLConnection connection = u.openConnection();
             Class<?> enclosing = connection.getClass().getEnclosingClass();
-            // The handlers are in ResourceLoader itself, or in a URLStreamHandlerFactory (like NodeURLStreamHandlerFactory of mmbase-bridge)
-            return enclosing == null ||
-                ! (enclosing == ResourceLoader.class || URLStreamHandlerFactory.class.isAssignableFrom(enclosing));
+            if (enclosing == null) {
+                return true;
+            }
+            // made by ResourceLoader itself, or by one of its URLStreamHandlerFactories (like the one for nodes in mmbase-bridge)
+            return ! (enclosing == ResourceLoader.class ||
+                      URLStreamHandlerFactory.class.isAssignableFrom(enclosing) ||
+                      PathURLStreamHandler.class.isAssignableFrom(enclosing));
         } catch (IOException ioe) {
             return true;
         }
@@ -627,9 +641,9 @@ public class ResourceLoader extends ClassLoader {
     }
 
     /**
-     * Returns a List, containing all URL's which may represent the
-     * given resource. This can be used to show what resource whould be loaded and what resource
-     * whould be masked, or one can also simply somehow 'merge' all these resources.
+     * Returns a List, containing all URLs which may represent the
+     * given resource. This can be used to show what resource would be loaded and what resource
+     * would be masked, or one can also simply somehow 'merge' all these resources.
      * The List is ordered, the URL's appearing earlier in the list should be considered 'more
      * important' or 'heavier'. See {@link #getWeight}.
      */

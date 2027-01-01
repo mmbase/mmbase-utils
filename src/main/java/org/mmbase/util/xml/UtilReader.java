@@ -9,13 +9,16 @@ See http://www.MMBase.org/license
 */
 package org.mmbase.util.xml;
 
-import java.util.*;
-import java.net.URL;
 import java.io.IOException;
+import java.net.URL;
+
+import java.util.*;
+
 import org.mmbase.util.*;
 import org.mmbase.util.logging.*;
 import org.mmbase.core.event.*;
 import org.w3c.dom.Element;
+
 /**
  * This class reads configuration files for utilities, that are
  * placed in /config/utils/.
@@ -62,9 +65,17 @@ public class UtilReader {
      */
     public static void registerPublicIDs() {
         EntityResolver.registerPublicID(PUBLIC_ID_UTIL_1_0, DTD_UTIL_1_0, UtilReader.class);
+        // doesnt startup, probably because of cyclic referecnes, if this happens in DocumentReader itself.
+        DocumentReader.utilProperties = UtilReader.get("documentreader.xml").getProperties();
+
     }
 
     private static final Map<String, UtilReader> utilReaders = new HashMap<String, UtilReader>();     // file-name -> utilreader
+
+    static {
+        // doesnt startup, probably because of cyclic referecnes, if this happens in DocumentReader itself.
+        registerPublicIDs();
+    }
 
     /**
      * Returns a UtilReader for the given fileName. When you use this, the UtilReader instance will be cached.
@@ -83,16 +94,8 @@ public class UtilReader {
         return utilReader;
     }
 
-    static {
-        // doesnt startup, probably because of cyclic referecnes, if this happens in DocumentReader itself.
-        registerPublicIDs();
-        DocumentReader.utilProperties = UtilReader.get("documentreader.xml").getProperties();
-
-
-    }
-
     private class UtilFileWatcher extends ResourceWatcher {
-        private ResourceWatcher wrappedWatcher;
+        private final ResourceWatcher wrappedWatcher;
         public UtilFileWatcher(ResourceWatcher f) {
             super(); // true: keep reading.
             wrappedWatcher = f;
@@ -302,7 +305,7 @@ public class UtilReader {
     }
 
     /**
-     * A unmodifiable Map, with extra 'Properties'-like methods. The entries of this Map are
+     * An unmodifiable Map, with extra 'Properties'-like methods. The entries of this Map are
      * typically backed by the resources of an UtilReader (and the Map dynamically changes if the
      * resources change).
      * @since MMBase-1.8

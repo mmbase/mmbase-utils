@@ -83,19 +83,6 @@ public class URIResolverTest {
         }
     }
 
-    /**
-     * Resources in the database have URL's like http://localhost/node/..., which must still be usable.
-     */
-    @Test
-    public void nodeURLsAreLocal() throws Exception {
-        URL node = org.mmbase.util.ResourceLoaderTestAccess.nodeURL("xslt/");
-        URIResolver.EntryList extra = new URIResolver.EntryList();
-        extra.add("db:", node);
-        URIResolver r = new URIResolver(dir.toURI().toURL(), extra, false);
-        URL u = r.resolveToURL("db:a.xsl", null);
-        assertNotNull("node URL should not be refused", u);
-        assertEquals("http://localhost/node/xslt/a.xsl", u.toString());
-    }
 
     @Test
     public void equalsDependsOnAllowRemote() throws Exception {
