@@ -153,15 +153,20 @@ public class SizeOf {
     }
 
     private int sizeof(Map<?,?> m) {
-        int len =
-            size_inst(m, m.getClass()) +
-            m.size() * 30; // estimated overhead per entry. Is about correct for Hashtable and HashMap
-        for (Map.Entry<?, ?> entry1 : m.entrySet()) {
-            Map.Entry<?, ?> entry = entry1;
-            len += sizeof(entry.getKey());
-            len += sizeof(entry.getValue());
+        if (m != null) {
+            int len =
+                size_inst(m, m.getClass()) +
+                    m.size() * 30; // estimated overhead per entry. Is about correct for Hashtable and HashMap
+            Iterator<? extends Map.Entry<?, ?>> i = m.entrySet().iterator();
+            while (i.hasNext()) {
+                Map.Entry<?, ?> entry = i.next();
+                len += sizeof(entry.getKey());
+                len += sizeof(entry.getValue());
+            }
+            return len;
+        } else {
+            return 0;
         }
-        return len;
     }
 
     private int sizeof(Collection<?> m) {

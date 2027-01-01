@@ -9,9 +9,11 @@ See http://www.MMBase.org/license
 */
 package org.mmbase.cache.implementation;
 
-import org.mmbase.cache.CacheImplementationInterface;
 import java.util.*;
-import org.mmbase.util.logging.*;
+
+import org.mmbase.cache.CacheImplementationInterface;
+import org.mmbase.util.logging.Logger;
+import org.mmbase.util.logging.Logging;
 
 /**
  * A cache implementation backed by a {@link java.util.LinkedHashMap}, in access-order mode, and
@@ -123,13 +125,10 @@ public class LRUCache<K, V> implements CacheImplementationInterface<K, V> {
     @Override
     public void config(Map<String, String> map) {
         // needs no configuration.
+        if (! map.isEmpty()) {
+            log.warn("Unknown configuration parameters: " + map);
+        }
     }
-
-    @Override
-    public Object getLock() {
-        return backing;
-    }
-
     // wrapping for synchronization
     @Override
     public int size() { return backing.size(); }
