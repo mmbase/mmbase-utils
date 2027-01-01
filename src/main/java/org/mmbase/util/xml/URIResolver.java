@@ -53,6 +53,15 @@ public class URIResolver implements javax.xml.transform.URIResolver, SizeMeasura
     private EntryList     dirs;  // prefix -> URL pairs
     private int           hashCode;
 
+    /**
+     * Whether resolvers may fetch from other servers (http:, https:, ftp:), if not specified otherwise in the
+     * constructor. Set the system property <code>mmbase.uriresolver.allowRemote</code> to <code>true</code> to allow.
+     * @since MMBase-1.9.8
+     */
+    public static final boolean DEFAULT_ALLOW_REMOTE = Boolean.getBoolean("mmbase.uriresolver.allowRemote");
+
+    private final boolean allowRemote;
+
 
     /**
      * This constructor does not create an actual object that can be
@@ -71,6 +80,7 @@ public class URIResolver implements javax.xml.transform.URIResolver, SizeMeasura
 
     public URIResolver(URL c, boolean overhead) {
         hashCode = c.hashCode();
+        allowRemote = DEFAULT_ALLOW_REMOTE;
     }
     /**
      * Create an URIResolver for a certain directory.
@@ -124,6 +134,16 @@ public class URIResolver implements javax.xml.transform.URIResolver, SizeMeasura
      * directory (with prefix mm:)
      */
     public URIResolver(URL c, EntryList extraDirs) {
+        this(c, extraDirs, DEFAULT_ALLOW_REMOTE);
+    }
+
+    /**
+     * @param allowRemote Whether xml's and xsl's may be fetched from other servers (http:, https:, ftp:). This should
+     *                    be <code>false</code> if any of the directories or hrefs can come from a request.
+     * @since MMBase-1.9.8
+     */
+    public URIResolver(URL c, EntryList extraDirs, boolean allowRemote) {
+        this.allowRemote = allowRemote;
         if (log.isDebugEnabled()) log.debug("Creating URI Resolver for " + c);
         URL cwd;
         if (c == null) {
@@ -233,11 +253,16 @@ public class URIResolver implements javax.xml.transform.URIResolver, SizeMeasura
             }
 
             URL path = null;
+            boolean refused = false;
             { // check all known prefixes
                 for (Entry entry : dirs) {
                     String pref = entry.getPrefix();
                     if (! "".equals(pref) && href.startsWith(pref)) { //explicitely stated!
                         path = entry.getPath(href.substring(entry.getPrefixLength()));
+                        if (isRemoteNotAllowed(path)) {
+                            path = null;
+                            refused = true;
+                        }
                         if (log.isTraceEnabled()) {
                             log.trace("href matches " + entry + " returning " + path);
                         }
@@ -246,7 +271,10 @@ public class URIResolver implements javax.xml.transform.URIResolver, SizeMeasura
                     try {
                         URL u = entry.getPath(href);
                         if (log.isTraceEnabled()) {
-                            log.trace("Trying " + u + " " + u.getClass());
+                            log.trace("Trying " + u + " " + (u == null ? "" : u.getClass()));
+                        }
+                        if (u == null || isRemoteNotAllowed(u)) {
+                            continue;
                         }
                         // getDoInput does not work for every connection.
                         if (u.openConnection().getInputStream() != null) {
@@ -265,15 +293,17 @@ public class URIResolver implements javax.xml.transform.URIResolver, SizeMeasura
             }
 
             // still not found!
-            if (path == null) {
-                if (href.startsWith("file:")) { // don't know excactly why this is good.
-                    path =  new URL(baseURL, href.substring(5));
-                } else {
-                    log.debug("" + baseURL + " " + href);
-                    path =  new URL(baseURL, href);
-                }
+            if (path == null && ! refused) {
                 try {
-                    if (path.openConnection().getInputStream() == null) {
+                    if (href.startsWith("file:")) { // don't know excactly why this is good.
+                        path =  new URL(baseURL, href.substring(5));
+                    } else {
+                        log.debug("" + baseURL + " " + href);
+                        path =  new URL(baseURL, href);
+                    }
+                    if (isRemoteNotAllowed(path)) {
+                        path = null;
+                    } else if (path.openConnection().getInputStream() == null) {
                         path = null;
                     }
                 } catch (Exception e) {
@@ -301,12 +331,57 @@ public class URIResolver implements javax.xml.transform.URIResolver, SizeMeasura
     public Source resolve(String href,  String base) throws TransformerException {
         try {
             URL u = resolveToURL(href, base);
-            if (u == null) return null;
+            if (u == null) {
+                if (! allowRemote && isRemote(href, base)) {
+                    // Returning null would make the XSLT processor fetch it itself.
+                    throw new TransformerException("Not fetching " + href + " (base " + base + "): resolving remote resources is not allowed by " + this);
+                }
+                log.debug("Didn't resolve " + href);
+                return null;
+            }
             Source source = new StreamSource(u.openStream());
             source.setSystemId(u.toString());
             return source;
+        } catch (TransformerException te) {
+            throw te;
         } catch (Exception e) {
             throw new TransformerException(e);
+        }
+    }
+
+    /**
+     * Whether this resolver may fetch from other servers.
+     * @since MMBase-1.9.8
+     */
+    public boolean isAllowRemote() {
+        return allowRemote;
+    }
+
+    private static boolean isRemote(String scheme) {
+        return scheme != null && (scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https") || scheme.equalsIgnoreCase("ftp"));
+    }
+
+    private boolean isRemoteNotAllowed(URL u) {
+        if (u != null && ! allowRemote && ResourceLoader.isRemote(u)) {
+            log.debug("Not using remote " + u);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Whether href, resolved against base, would be on another server.
+     */
+    private static boolean isRemote(String href, String base) {
+        try {
+            java.net.URI target = new java.net.URI(href);
+            if (! target.isAbsolute() && base != null) {
+                target = new java.net.URI(base).resolve(target);
+            }
+            return isRemote(target.getScheme());
+        } catch (Exception e) {
+            // not a parseable URI; at least catch an explicitly remote href
+            return href.matches("(?is)^(https?|ftp):.*");
         }
     }
 
@@ -326,6 +401,9 @@ public class URIResolver implements javax.xml.transform.URIResolver, SizeMeasura
     public boolean equals(Object o) {
         if (o != null && (o instanceof URIResolver)) {
             URIResolver res = (URIResolver) o;
+            if (allowRemote != res.allowRemote) {
+                return false;
+            }
             return (dirs == null ? (res.dirs == null || res.dirs.size() == 1) : dirs.equals(res.dirs));
             // See java javadoc, lists compare every element, files equal if  point to same file
             // extraDirs == null?

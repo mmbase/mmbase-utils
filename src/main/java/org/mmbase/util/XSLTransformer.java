@@ -139,7 +139,9 @@ public class XSLTransformer {
         URIResolver uri;
         if (considerDir) {
             try {
-                uri = new org.mmbase.util.xml.URIResolver(new URL(xslFile, "."));
+                // a stylesheet which itself is on another server, may include or import from there.
+                boolean remote = org.mmbase.util.ResourceLoader.isRemote(xslFile);
+                uri = new org.mmbase.util.xml.URIResolver(new URL(xslFile, "."), null, remote || org.mmbase.util.xml.URIResolver.DEFAULT_ALLOW_REMOTE);
             } catch (java.net.MalformedURLException mfe) {
                 // oddd..
                 throw new TransformerException(mfe.getMessage(), mfe);
